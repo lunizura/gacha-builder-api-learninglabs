@@ -764,6 +764,181 @@ class GachaApiTestCase(unittest.TestCase):
         self.assertIn("LOWER(tipe_senjata::text) = LOWER(%s)", weapon_sql)
         self.assertIn("LOWER(nama_senjata::text) LIKE LOWER(%s)", weapon_sql)
 
+    # ==========================================================================
+    # 9. PENGUJIAN TAMBAHAN: ALIAS RUTE, MASTER DATA & QUERY (43-52)
+    # ==========================================================================
+
+    def _valid_payload(self, **overrides):
+        """Payload POST yang valid, dapat ditimpa per field untuk uji validasi."""
+        payload = {
+            "nama_karakter": "Test Character",
+            "id_elemen": 1,
+            "rarity": 4,
+            "tipe_senjata": "Bow",
+            "role_utama": "Support",
+            "base_hp": 9000,
+            "base_atk": 150,
+            "base_def": 400,
+            "ascension_stat": "Energy Recharge",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_43_alias_routes_without_api_prefix(self):
+        """Memastikan alias rute tanpa prefix /api melayani data yang sama."""
+        for alias, canonical in [
+            ("/characters", "/api/characters"),
+            ("/elements", "/api/elements"),
+            ("/weapons", "/api/weapons"),
+            ("/teams", "/api/teams"),
+        ]:
+            resp_alias = self.client.get(alias)
+            resp_canonical = self.client.get(canonical)
+            self.assertEqual(resp_alias.status_code, 200, alias)
+            self.assertEqual(resp_alias.get_json(), resp_canonical.get_json(), alias)
+
+        resp_detail = self.client.get("/characters/1")
+        self.assertEqual(resp_detail.status_code, 200)
+        self.assertEqual(resp_detail.get_json()["data"]["nama_karakter"], "Hu Tao")
+
+        resp_health = self.client.get("/health")
+        self.assertEqual(resp_health.status_code, 200)
+        self.assertEqual(resp_health.get_json()["status"], "healthy")
+
+    def test_44_root_catalog_metadata(self):
+        """Memastikan katalog root memuat versi, author, dan peta endpoint lengkap."""
+        data = self.client.get("/?format=json").get_json()
+        self.assertEqual(data["version"], "1.0.0")
+        self.assertIn("lunizura", data["author"])
+        endpoints = data["documentation"]["endpoints"]
+        for key in ("health", "elements", "weapons", "teams", "characters"):
+            self.assertIn(key, endpoints)
+        for key in ("list", "detail", "create", "update", "delete"):
+            self.assertIn(key, endpoints["characters"])
+
+    def test_45_health_check_fields(self):
+        """Memastikan health check memuat timestamp ISO, environment, dan uptime."""
+        from datetime import datetime
+
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["status"], "healthy")
+        self.assertGreaterEqual(data["uptime_seconds"], 0)
+        self.assertIn("environment", data)
+        # Timestamp harus dapat di-parse sebagai ISO-8601
+        parsed = datetime.fromisoformat(data["timestamp"])
+        self.assertIsNotNone(parsed.tzinfo)
+        self.assertEqual(data["database"]["status"], "connected (mock)")
+
+    def test_46_elements_shape_and_ordering(self):
+        """Memastikan elemen terurut berdasarkan id dan memuat warna serta reaksi."""
+        data = self.client.get("/api/elements").get_json()
+        self.assertEqual(data["total"], len(data["data"]))
+        ids = [e["id"] for e in data["data"]]
+        self.assertEqual(ids, sorted(ids))
+        self.assertEqual(len(ids), len(set(ids)))
+        for element in data["data"]:
+            self.assertTrue(element["warna_hex"].startswith("#"))
+            self.assertTrue(element["reaksi_efek"])
+
+    def test_47_weapons_search_and_combined_filters(self):
+        """Memastikan pencarian senjata case-insensitive dan filter dapat digabung."""
+        resp_search = self.client.get("/api/weapons?search=homa")
+        self.assertEqual(resp_search.status_code, 200)
+        self.assertEqual(resp_search.get_json()["total"], 1)
+        self.assertEqual(resp_search.get_json()["data"][0]["nama_senjata"], "Staff of Homa")
+        self.assertEqual(resp_search.get_json()["filters"]["search"], "homa")
+
+        resp_combo = self.client.get("/api/weapons?rarity=5&weapon_type=Sword")
+        self.assertEqual(resp_combo.status_code, 200)
+        for weapon in resp_combo.get_json()["data"]:
+            self.assertEqual(weapon["rarity"], 5)
+            self.assertEqual(weapon["tipe_senjata"], "Sword")
+
+        # Alias parameter tipe_senjata juga diterima
+        resp_alias = self.client.get("/api/weapons?tipe_senjata=Claymore")
+        self.assertEqual(resp_alias.status_code, 200)
+        self.assertGreater(resp_alias.get_json()["total"], 0)
+        for weapon in resp_alias.get_json()["data"]:
+            self.assertEqual(weapon["tipe_senjata"], "Claymore")
+
+    def test_48_weapons_rarity_three_and_unknown_type(self):
+        """Memastikan senjata rarity 3 dapat difilter dan tipe tak dikenal kosong."""
+        resp_r3 = self.client.get("/api/weapons?rarity=3")
+        self.assertEqual(resp_r3.status_code, 200)
+        self.assertGreater(resp_r3.get_json()["total"], 0)
+        for weapon in resp_r3.get_json()["data"]:
+            self.assertEqual(weapon["rarity"], 3)
+
+        resp_unknown = self.client.get("/api/weapons?weapon_type=Gun")
+        self.assertEqual(resp_unknown.status_code, 200)
+        self.assertEqual(resp_unknown.get_json()["total"], 0)
+        self.assertEqual(resp_unknown.get_json()["data"], [])
+
+    def test_49_teams_grouping_and_slots(self):
+        """Memastikan tim tergrup dengan slot berurutan dan total slot konsisten."""
+        data = self.client.get("/api/teams").get_json()
+        self.assertEqual(data["total_teams"], len(data["data"]))
+        total_members = sum(len(team["members"]) for team in data["data"])
+        self.assertEqual(data["total_slots"], total_members)
+        first_team = data["data"][0]
+        self.assertIn("username", first_team)
+        self.assertIn("in_game_uid", first_team)
+        slots = [m["slot_position"] for m in first_team["members"]]
+        self.assertEqual(slots, sorted(slots))
+        for member in first_team["members"]:
+            self.assertIn("nama_karakter", member)
+            self.assertIn("nama_senjata", member)
+            self.assertIn("role_dalam_party", member)
+
+    def test_50_characters_no_match_and_invalid_rarity_text(self):
+        """Memastikan filter tanpa hasil mengembalikan daftar kosong, bukan error."""
+        for url in (
+            "/api/characters?element=UnknownElement",
+            "/api/characters?search=zzz-no-match",
+            "/api/characters?role=UnknownRole",
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200, url)
+            self.assertEqual(response.get_json()["total"], 0, url)
+            self.assertEqual(response.get_json()["data"], [], url)
+
+        resp_bad = self.client.get("/api/characters?rarity=abc")
+        self.assertEqual(resp_bad.status_code, 400)
+        self.assertEqual(resp_bad.get_json()["status"], "error")
+        self.assertIn("rarity", resp_bad.get_json()["message"])
+
+    def test_51_sorting_fallbacks_and_case_insensitive_params(self):
+        """Memastikan order tak dikenal fallback ke asc dan parameter sort case-insensitive."""
+        resp_upper = self.client.get("/api/characters?sort_by=BASE_ATK&order=DESC")
+        self.assertEqual(resp_upper.status_code, 200)
+        self.assertEqual(resp_upper.get_json()["filters"]["sort_by"], "base_atk")
+        self.assertEqual(resp_upper.get_json()["filters"]["order"], "desc")
+        atks = [c["base_atk"] for c in resp_upper.get_json()["data"]]
+        self.assertEqual(atks, sorted(atks, reverse=True))
+
+        resp_bad_order = self.client.get("/api/characters?sort_by=base_hp&order=sideways")
+        self.assertEqual(resp_bad_order.status_code, 200)
+        self.assertEqual(resp_bad_order.get_json()["filters"]["order"], "asc")
+        hps = [c["base_hp"] for c in resp_bad_order.get_json()["data"]]
+        self.assertEqual(hps, sorted(hps))
+
+        resp_by_name = self.client.get("/api/characters?sort_by=nama_karakter&order=asc")
+        names = [c["nama_karakter"] for c in resp_by_name.get_json()["data"]]
+        self.assertEqual(names, sorted(names))
+
+    def test_52_character_detail_without_skills(self):
+        """Memastikan detail karakter tanpa skill tetap sukses dengan daftar kosong."""
+        response = self.client.get("/api/characters/4")  # Zhongli, tanpa seed skill
+        self.assertEqual(response.status_code, 200)
+        char = response.get_json()["data"]
+        self.assertEqual(char["nama_karakter"], "Zhongli")
+        self.assertEqual(char["nama_elemen"], "Geo")
+        self.assertEqual(char["skills"], [])
+        self.assertIn("reaksi_efek", char)
+        self.assertIn("warna_hex", char)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
