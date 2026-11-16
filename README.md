@@ -5,14 +5,14 @@
 [![Python Version](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://python.org)
 [![Flask Framework](https://img.shields.io/badge/Framework-Flask%203.1-green?logo=flask)](https://flask.palletsprojects.com/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%20(Supabase)-336791?logo=postgresql)](https://supabase.com)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-42%20Passed-brightgreen)](test_api.py)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-62%20Passed-brightgreen)](test_api.py)
 [![Frontend UI](https://img.shields.io/badge/Frontend%20UI-Live%20Dashboard-orange)](https://gacha-builder-api-learninglabs.vercel.app/ui)
 
 Proyek ini merupakan implementasi **Tugas Akhir Learning Labs: Backend Development** yang mengusung arsitektur RESTful API skala produksi untuk platform manajemen karakter gacha, inventori pemain, dan pembentukan tim genshin (*team builder / Spiral Abyss*).
 
 API ini dibangun menggunakan **Python Flask**, driver native **psycopg2** dengan `RealDictCursor`, serta di-deploy secara serverless pada **Vercel** dengan basis data **PostgreSQL di Supabase**.
 
-> **English Overview:** A production-structured Flask + PostgreSQL (Supabase) REST API for managing gacha characters, weapons, player inventories, and multi-slot Spiral Abyss team compositions, deployed serverlessly on Vercel with an interactive SPA dashboard (`/ui`) and an offline-capable 42-scenario `unittest` suite (`USE_MOCK_DB=true`).
+> **English Overview:** A production-structured Flask + PostgreSQL (Supabase) REST API for managing gacha characters, weapons, player inventories, and multi-slot Spiral Abyss team compositions, deployed serverlessly on Vercel with an interactive SPA dashboard (`/ui`) and an offline-capable 62-scenario `unittest` suite (`USE_MOCK_DB=true`).
 
 ---
 
@@ -54,6 +54,9 @@ API ini dibangun menggunakan **Python Flask**, driver native **psycopg2** dengan
 ## 📊 Diagram Relasi Entitas (Mermaid ERD)
 
 Basis data dirancang dengan **14 Tabel Relasional** yang mencakup relasi 1:1, 1:N, dan N:N (junction table), dilengkapi *check constraints* dan *foreign key restrictions*.
+
+<details>
+<summary><strong>Lihat diagram ERD lengkap (14 tabel)</strong></summary>
 
 ```mermaid
 erDiagram
@@ -213,6 +216,8 @@ erDiagram
     }
 ```
 
+</details>
+
 ---
 
 ## 📁 Struktur Direktori Proyek
@@ -231,7 +236,7 @@ gacha-builder-api-learninglabs/
 ├── app.py                    # Runner lokal Flask (python app.py)
 ├── postman_collection.json   # Koleksi Postman v2.1 siap pakai (1-Click Import)
 ├── requirements.txt          # Dependensi Python (flask, psycopg2-binary, python-dotenv)
-├── test_api.py               # Test suite otomatis (42 skenario pengujian komprehensif)
+├── test_api.py               # Test suite otomatis (62 skenario pengujian komprehensif)
 ├── vercel.json               # Konfigurasi routing serverless Vercel
 └── README.md                 # Dokumentasi teknis proyek
 ```
@@ -350,6 +355,9 @@ vercel --prod
 ---
 
 ### Detail Spesifikasi Endpoint
+
+<details>
+<summary><strong>Lihat detail spesifikasi setiap endpoint (request & response)</strong></summary>
 
 #### 1. GET `/api/characters`
 Mengambil daftar seluruh karakter dengan dukungan filter query parameter.
@@ -783,17 +791,23 @@ Mengambil katalog data senjata dengan dukungan query parameter untuk menyaring b
   }
   ```
 
+</details>
+
 ---
 
 ## 🧪 Pengujian Otomatis (Automated Testing)
 
-Proyek ini dilengkapi test suite komprehensif pada file `test_api.py` yang mencakup **42 skenario pengujian** menggunakan modul bawaan `unittest` dan Flask Test Client:
+Proyek ini dilengkapi test suite komprehensif pada file `test_api.py` yang mencakup **62 skenario pengujian** menggunakan modul bawaan `unittest` dan Flask Test Client:
 
 ```bash
 python test_api.py
 ```
 
 ### Hasil Eksekusi Test:
+
+<details>
+<summary><strong>Lihat hasil eksekusi lengkap test suite</strong></summary>
+
 ```text
 test_01_root_endpoint (__main__.GachaApiTestCase) ... ok
 test_02_health_check_endpoint (__main__.GachaApiTestCase) ... ok
@@ -837,12 +851,34 @@ test_39_characters_filter_by_role_standalone (__main__.GachaApiTestCase) ... ok
 test_40_characters_filter_by_weapon_type_standalone (__main__.GachaApiTestCase) ... ok
 test_41_characters_filter_role_and_rarity_combinations (__main__.GachaApiTestCase) ... ok
 test_42_sql_query_has_text_cast_for_enum_columns (__main__.GachaApiTestCase) ... ok
+test_43_alias_routes_without_api_prefix (__main__.GachaApiTestCase) ... ok
+test_44_root_catalog_metadata (__main__.GachaApiTestCase) ... ok
+test_45_health_check_fields (__main__.GachaApiTestCase) ... ok
+test_46_elements_shape_and_ordering (__main__.GachaApiTestCase) ... ok
+test_47_weapons_search_and_combined_filters (__main__.GachaApiTestCase) ... ok
+test_48_weapons_rarity_three_and_unknown_type (__main__.GachaApiTestCase) ... ok
+test_49_teams_grouping_and_slots (__main__.GachaApiTestCase) ... ok
+test_50_characters_no_match_and_invalid_rarity_text (__main__.GachaApiTestCase) ... ok
+test_51_sorting_fallbacks_and_case_insensitive_params (__main__.GachaApiTestCase) ... ok
+test_52_character_detail_without_skills (__main__.GachaApiTestCase) ... ok
+test_53_post_field_length_boundaries (__main__.GachaApiTestCase) ... ok
+test_54_post_rejects_non_integer_types (__main__.GachaApiTestCase) ... ok
+test_55_post_trims_whitespace_and_ignores_unknown_fields (__main__.GachaApiTestCase) ... ok
+test_56_put_rejects_invalid_values_and_unknown_only (__main__.GachaApiTestCase) ... ok
+test_57_put_partial_update_preserves_other_fields (__main__.GachaApiTestCase) ... ok
+test_58_put_change_element_updates_relation (__main__.GachaApiTestCase) ... ok
+test_59_put_invalid_body_shapes (__main__.GachaApiTestCase) ... ok
+test_60_delete_returns_deleted_id_and_second_delete_404 (__main__.GachaApiTestCase) ... ok
+test_61_method_not_allowed_and_non_integer_id (__main__.GachaApiTestCase) ... ok
+test_62_vercel_path_middleware_and_serialize_helpers (__main__.GachaApiTestCase) ... ok
 
 ----------------------------------------------------------------------
-Ran 42 tests in 0.532s
+Ran 62 tests in 0.244s
 
 OK
 ```
+
+</details>
 
 ---
 
@@ -888,7 +924,7 @@ Fitur-fitur berikut merupakan inisiatif pengembangan tingkat lanjut yang melampa
 | No | Fitur Nilai Tambah (Extra) | Deskripsi & Implementasi Teknis | Manfaat / Nilai Tambah |
 | :---: | :--- | :--- | :--- |
 | **1** | **Skema 14 Tabel Lengkap** | Mengembangkan arsitektur 14 tabel (bukan hanya 5): mencakup talenta, katalog senjata, set artefak, inventori pemain, banner gacha, pity history, dan rekor Spiral Abyss. | Pemodelan domain yang komprehensif dan mendekati sistem game produksi nyata. |
-| **2** | **42 Skenario Automated Testing** | Menyediakan automated unit & integration test suite pada `test_api.py` yang mencakup edge-cases, validasi tipe data, proteksi SQL Injection, sanitasi payload, filtering multi-atribut & PostgreSQL enum type casting, nama karakter dengan kutip/apostrof, serta content negotiation Web UI. | Menjamin kualitas kode tanpa bug (*regression-free*) yang dapat diuji kapan saja dengan `python test_api.py`. |
+| **2** | **62 Skenario Automated Testing** | Menyediakan automated unit & integration test suite pada `test_api.py` yang mencakup edge-cases, validasi tipe data, proteksi SQL Injection, sanitasi payload, filtering multi-atribut & PostgreSQL enum type casting, nama karakter dengan kutip/apostrof, serta content negotiation Web UI. | Menjamin kualitas kode tanpa bug (*regression-free*) yang dapat diuji kapan saja dengan `python test_api.py`. |
 | **3** | **In-Memory Mock Database Fallback** | Modul `api/db.py` dilengkapi sistem in-memory mock otomatis yang aktif jika koneksi jaringan ke database cloud mengalami kendala/timeout. | Sistem tetap *resilient* dan pengujian otomatis dapat berjalan kilat tanpa ketergantungan internet. |
 | **4** | **Endpoint Monitoring `/api/health`** | Endpoint pemantauan uptime server dalam detik, environment aktif, dan verifikasi latensi koneksi langsung ke PostgreSQL Supabase. | Standar pemantauan sistem (*observability & health check*) level industri. |
 | **5** | **Database View Multi-Table JOIN (`/api/teams`)** | Memanfaatkan PostgreSQL View `v_party_team_details` yang menggabungkan 6 tabel relasional (tim, slot anggota, karakter, elemen, inventori, senjata). | Efisiensi query tingkat lanjut tanpa pemrosesan berulang di level aplikasi. |
