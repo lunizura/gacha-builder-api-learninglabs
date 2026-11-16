@@ -939,6 +939,189 @@ class GachaApiTestCase(unittest.TestCase):
         self.assertIn("reaksi_efek", char)
         self.assertIn("warna_hex", char)
 
+    # ==========================================================================
+    # 10. PENGUJIAN TAMBAHAN: VALIDASI TULIS, ERROR & HELPER (53-62)
+    # ==========================================================================
+
+    def test_53_post_field_length_boundaries(self):
+        """Memastikan nama >100 dan ascension_stat >50 karakter ditolak, batas pas diterima."""
+        resp_long_name = self.client.post(
+            "/api/characters", json=self._valid_payload(nama_karakter="x" * 101)
+        )
+        self.assertEqual(resp_long_name.status_code, 400)
+        self.assertIn("100", " ".join(resp_long_name.get_json()["errors"]))
+
+        resp_long_stat = self.client.post(
+            "/api/characters", json=self._valid_payload(ascension_stat="x" * 51)
+        )
+        self.assertEqual(resp_long_stat.status_code, 400)
+        self.assertIn("50", " ".join(resp_long_stat.get_json()["errors"]))
+
+        resp_at_limit = self.client.post(
+            "/api/characters",
+            json=self._valid_payload(nama_karakter="x" * 100, ascension_stat="y" * 50),
+        )
+        self.assertEqual(resp_at_limit.status_code, 201)
+
+    def test_54_post_rejects_non_integer_types(self):
+        """Memastikan stat float/string dan id_elemen string/negatif ditolak."""
+        for overrides in (
+            {"base_hp": 9000.5},
+            {"base_atk": "150"},
+            {"base_def": None},
+            {"id_elemen": "1"},
+            {"id_elemen": -1},
+            {"id_elemen": 0},
+            {"rarity": "4"},
+        ):
+            response = self.client.post(
+                "/api/characters", json=self._valid_payload(**overrides)
+            )
+            self.assertEqual(response.status_code, 400, overrides)
+            self.assertIn("errors", response.get_json(), overrides)
+
+    def test_55_post_trims_whitespace_and_ignores_unknown_fields(self):
+        """Memastikan string di-trim dan field tak dikenal tidak menggagalkan POST."""
+        payload = self._valid_payload(
+            nama_karakter="  Trimmed Name  ",
+            ascension_stat="  Energy Recharge  ",
+        )
+        payload["unknown_field"] = "ignored"
+        response = self.client.post("/api/characters", json=payload)
+        self.assertEqual(response.status_code, 201)
+        data = response.get_json()["data"]
+        self.assertEqual(data["nama_karakter"], "Trimmed Name")
+        self.assertEqual(data["ascension_stat"], "Energy Recharge")
+        self.assertNotIn("unknown_field", data)
+
+        resp_blank = self.client.post(
+            "/api/characters", json=self._valid_payload(nama_karakter="   ")
+        )
+        self.assertEqual(resp_blank.status_code, 400)
+
+        resp_empty = self.client.post("/api/characters", json={})
+        self.assertEqual(resp_empty.status_code, 400)
+
+    def test_56_put_rejects_invalid_values_and_unknown_only(self):
+        """Memastikan PUT dengan nilai tak valid atau hanya field asing ditolak."""
+        for payload in (
+            {"base_atk": 1.5},
+            {"base_hp": "9000"},
+            {"rarity": 6},
+            {"tipe_senjata": "Gun"},
+            {"nama_karakter": "x" * 101},
+            {"nama_karakter": "   "},
+            {"ascension_stat": "x" * 51},
+            {"id_elemen": 0},
+        ):
+            response = self.client.put("/api/characters/1", json=payload)
+            self.assertEqual(response.status_code, 400, payload)
+
+        resp_unknown = self.client.put("/api/characters/1", json={"unknown": 1})
+        self.assertEqual(resp_unknown.status_code, 400)
+        self.assertIn("Tidak ada field valid", resp_unknown.get_json()["message"])
+
+    def test_57_put_partial_update_preserves_other_fields(self):
+        """Memastikan PUT parsial hanya mengubah field yang dikirim."""
+        before = self.client.get("/api/characters/7").get_json()["data"]
+        response = self.client.put("/api/characters/7", json={"base_def": 999})
+        self.assertEqual(response.status_code, 200)
+        after = response.get_json()["data"]
+        self.assertEqual(after["base_def"], 999)
+        for field in ("nama_karakter", "rarity", "tipe_senjata", "role_utama",
+                      "base_hp", "base_atk", "ascension_stat", "id_elemen"):
+            self.assertEqual(after[field], before[field], field)
+
+    def test_58_put_change_element_updates_relation(self):
+        """Memastikan mengubah id_elemen ikut memperbarui nama elemen pada respons."""
+        response = self.client.put("/api/characters/7", json={"id_elemen": 2})
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()["data"]
+        self.assertEqual(data["id_elemen"], 2)
+        self.assertEqual(data["nama_elemen"], "Hydro")
+
+        detail = self.client.get("/api/characters/7").get_json()["data"]
+        self.assertEqual(detail["nama_elemen"], "Hydro")
+
+    def test_59_put_invalid_body_shapes(self):
+        """Memastikan PUT dengan body non-JSON atau JSON list ditolak."""
+        resp_text = self.client.put(
+            "/api/characters/1", data="not json", content_type="application/json"
+        )
+        self.assertEqual(resp_text.status_code, 400)
+        resp_list = self.client.put("/api/characters/1", json=[{"base_atk": 1}])
+        self.assertEqual(resp_list.status_code, 400)
+
+    def test_60_delete_returns_deleted_id_and_second_delete_404(self):
+        """Memastikan DELETE mengembalikan deleted_id dan penghapusan ulang 404."""
+        created = self.client.post("/api/characters", json=self._valid_payload())
+        self.assertEqual(created.status_code, 201)
+        created_id = created.get_json()["data"]["id"]
+
+        deleted = self.client.delete(f"/api/characters/{created_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.get_json()["deleted_id"], created_id)
+
+        second = self.client.delete(f"/api/characters/{created_id}")
+        self.assertEqual(second.status_code, 404)
+
+    def test_61_method_not_allowed_and_non_integer_id(self):
+        """Memastikan method tak didukung 405 dan id non-integer 404 berformat JSON."""
+        for method, url in (
+            ("post", "/api/elements"),
+            ("patch", "/api/characters/1"),
+            ("put", "/api/characters"),
+            ("post", "/api/teams"),
+        ):
+            response = getattr(self.client, method)(url, json={})
+            self.assertEqual(response.status_code, 405, (method, url))
+            self.assertEqual(response.get_json()["error_code"], "METHOD_NOT_ALLOWED")
+
+        resp_bad_id = self.client.get("/api/characters/abc")
+        self.assertEqual(resp_bad_id.status_code, 404)
+        data = resp_bad_id.get_json()
+        self.assertEqual(data["error_code"], "NOT_FOUND")
+        self.assertEqual(data["received_path"], "/api/characters/abc")
+
+    def test_62_vercel_path_middleware_and_serialize_helpers(self):
+        """Memastikan middleware __path Vercel dan helper serialisasi bekerja."""
+        # Rewrite ala Vercel: /?__path=api/elements harus melayani endpoint elemen
+        resp_rewrite = self.client.get("/?__path=api/elements")
+        self.assertEqual(resp_rewrite.status_code, 200)
+        self.assertEqual(resp_rewrite.get_json()["total"], 7)
+
+        resp_rewrite_slash = self.client.get("/?__path=/api/health")
+        self.assertEqual(resp_rewrite_slash.status_code, 200)
+        self.assertEqual(resp_rewrite_slash.get_json()["status"], "healthy")
+
+        from datetime import date, datetime, timezone
+        from decimal import Decimal
+
+        import unittest.mock
+
+        from api.db import get_database_url, serialize_data
+
+        serialized = serialize_data({
+            "integral": Decimal("10.0"),
+            "fractional": Decimal("10.5"),
+            "nested": [date(2026, 1, 2), {"at": datetime(2026, 1, 2, tzinfo=timezone.utc)}],
+            "nothing": None,
+        })
+        self.assertEqual(serialized["integral"], 10)
+        self.assertIsInstance(serialized["integral"], int)
+        self.assertEqual(serialized["fractional"], 10.5)
+        self.assertEqual(serialized["nested"][0], "2026-01-02")
+        self.assertEqual(serialized["nested"][1]["at"], "2026-01-02T00:00:00+00:00")
+        self.assertIsNone(serialized["nothing"])
+
+        # Skema postgres:// dinormalisasi menjadi postgresql:// untuk psycopg2
+        with unittest.mock.patch.dict(
+            os.environ, {"DATABASE_URL": "postgres://user:pass@host.example/db"}
+        ):
+            self.assertTrue(get_database_url().startswith("postgresql://"))
+        with unittest.mock.patch.dict(os.environ, {"DATABASE_URL": "  "}):
+            self.assertIsNone(get_database_url())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
