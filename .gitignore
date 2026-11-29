@@ -32,3 +32,9 @@ htmlcov/
 
 # Logs
 *.log
+
+# Secrets / local env (audit L: prevent accidental commit)
+.env.*
+!.env.example
+*.pem
+*.key

@@ -641,7 +641,7 @@ Mengambil komposisi formasi tim dari PostgreSQL View `v_party_team_details`.
       {
         "nama_party": "Hu Tao Darah Sekarat Asal Jangan Kena Senggol",
         "username": "izzul",
-        "in_game_uid": "801992026",
+        "in_game_uid": "100000001",
         "members": [
           {
             "slot_position": 1,
@@ -980,3 +980,5 @@ Fitur-fitur berikut merupakan inisiatif pengembangan tingkat lanjut yang melampa
 - **Akun GitHub**: [@lunizura](https://github.com/lunizura)
 - **Repositori**: [gacha-builder-api-learninglabs](https://github.com/lunizura/gacha-builder-api-learninglabs)
 - **Topik Penugasan**: Backend Development & Cloud Database (Learning Labs)
+
+> Unofficial fan/learning project — not affiliated with HoYoverse. Genshin Impact names/stats are factual references; seed player UIDs are synthetic. The MIT licence covers this code, not HoYoverse IP.

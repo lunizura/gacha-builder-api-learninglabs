@@ -71,7 +71,7 @@ def get_db_cursor(commit=False):
     Otomatis melakukan commit jika commit=True, rollback jika terjadi error,
     dan menutup koneksi setelah selesai.
     """
-    if USE_MOCK_DB or not get_database_url():
+    if USE_MOCK_DB:  # explicit opt-in only; missing DATABASE_URL must fail loudly (audit C-L8)
         # Gunakan Mock Storage jika mode mock aktif atau DATABASE_URL belum ada
         yield from mock_storage.get_cursor(commit=commit)
         return
@@ -96,7 +96,7 @@ def check_db_health():
     """
     # Hanya status kasar yang dikembalikan; provider/latensi/pesan error
     # mentah tidak dibocorkan ke endpoint health publik.
-    if USE_MOCK_DB or not get_database_url():
+    if USE_MOCK_DB:  # explicit opt-in only; missing DATABASE_URL must fail loudly (audit C-L8)
         return {"status": "connected"}
 
     try:
@@ -156,7 +156,7 @@ class MockStorage:
         self.teams_view = [
             {
                 "username": "izzul",
-                "in_game_uid": "801992026",
+                "in_game_uid": "100000001",
                 "nama_party": "Hu Tao Darah Sekarat Asal Jangan Kena Senggol",
                 "slot_position": 1,
                 "nama_karakter": "Hu Tao",
@@ -168,7 +168,7 @@ class MockStorage:
             },
             {
                 "username": "izzul",
-                "in_game_uid": "801992026",
+                "in_game_uid": "100000001",
                 "nama_party": "Hu Tao Darah Sekarat Asal Jangan Kena Senggol",
                 "slot_position": 2,
                 "nama_karakter": "Furina",
@@ -180,7 +180,7 @@ class MockStorage:
             },
             {
                 "username": "izzul",
-                "in_game_uid": "801992026",
+                "in_game_uid": "100000001",
                 "nama_party": "Hu Tao Darah Sekarat Asal Jangan Kena Senggol",
                 "slot_position": 3,
                 "nama_karakter": "Kaedehara Kazuha",
@@ -192,7 +192,7 @@ class MockStorage:
             },
             {
                 "username": "izzul",
-                "in_game_uid": "801992026",
+                "in_game_uid": "100000001",
                 "nama_party": "Hu Tao Darah Sekarat Asal Jangan Kena Senggol",
                 "slot_position": 4,
                 "nama_karakter": "Zhongli",

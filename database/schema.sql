@@ -226,9 +226,9 @@ insert into artifact_sets (nama_set, efek_2_piece, efek_4_piece) values
 ('Viridescent Venerer', 'Anemo DMG +15%', 'Nurunin resistensi elemental musuh 40% (wajib punya support anemo)');
 
 insert into players (username, email, in_game_uid, password_hash) values
-('izzul', 'izzul@genshin.id', '801992026', '$2b$12$hashpassIzzul123'),
-('lunizura', 'lunizura@astral.id', '808876543', '$2b$12$hashpassLuni456'),
-('izu', 'izu@teyvat.id', '804561234', '$2b$12$hashpassIzu789');
+('izzul', 'izzul@genshin.id', '100000001', '$2b$12$hashpassIzzul123'),
+('lunizura', 'lunizura@astral.id', '100000002', '$2b$12$hashpassLuni456'),
+('izu', 'izu@teyvat.id', '100000003', '$2b$12$hashpassIzu789');
 
 insert into player_profiles (id_player, bio_status, adventure_rank, world_level, total_achievements, avatar_url) values
 (1, 'capek farming artefak berbulan-bulan dapetnya flat DEF melulu', 60, 8, 1180, 'https://api.dicebear.com/7.x/bottts/svg?seed=izzul'),
