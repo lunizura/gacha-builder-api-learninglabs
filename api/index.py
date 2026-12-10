@@ -1,6 +1,10 @@
+import hmac
 import os
+import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
+from functools import wraps
 from urllib.parse import parse_qs
 from flask import Flask, request, jsonify, Response
 import psycopg2
@@ -15,6 +19,18 @@ except ImportError:
 app = Flask(__name__)
 app.config["JSON_SORT_KEYS"] = False
 app.url_map.strict_slashes = False
+# Tolak body request yang tidak wajar besarnya (payload karakter < 1 KB).
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
+# Batas laju per IP per menit (dapat ditimpa lewat env / app.config saat test).
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+app.config["RATE_LIMIT_READ_PER_MINUTE"] = _env_int("RATE_LIMIT_READ_PER_MINUTE", 300)
+app.config["RATE_LIMIT_WRITE_PER_MINUTE"] = _env_int("RATE_LIMIT_WRITE_PER_MINUTE", 30)
 
 class VercelPathMiddleware:
     """
@@ -35,8 +51,149 @@ class VercelPathMiddleware:
 
 app.wsgi_app = VercelPathMiddleware(app.wsgi_app)
 
-# Timestamp awal server start untuk metrik uptime
-START_TIME = time.time()
+
+# ==============================================================================
+# SECURITY: ADMIN API KEY (WRITE) + RATE LIMITING
+# ==============================================================================
+# - POST/PUT/DELETE wajib header `X-API-Key: <ADMIN_API_KEY>`
+#   (atau `Authorization: Bearer <ADMIN_API_KEY>`). GET tetap publik.
+# - Jika ADMIN_API_KEY belum diatur: deployment production (Vercel /
+#   FLASK_ENV=production) FAIL CLOSED (503, write dimatikan). Untuk dev lokal
+#   saja, set ALLOW_UNAUTHENTICATED_LOCAL_WRITES=true secara eksplisit;
+#   flag ini diabaikan di production. Lihat README bagian Keamanan.
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("true", "1", "yes")
+
+
+def _is_production():
+    return bool(
+        os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV")
+        or os.environ.get("FLASK_ENV", "").strip().lower() == "production"
+        or os.environ.get("APP_ENV", "").strip().lower() == "production"
+    )
+
+
+def _provided_api_key():
+    key = request.headers.get("X-API-Key", "").strip()
+    if key:
+        return key
+    auth = request.headers.get("Authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return ""
+
+
+def require_admin_key(view):
+    """Wajibkan ADMIN_API_KEY untuk endpoint yang mengubah data."""
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        configured = os.environ.get("ADMIN_API_KEY", "").strip()
+        if configured:
+            provided = _provided_api_key()
+            if not provided or not hmac.compare_digest(
+                provided.encode("utf-8"), configured.encode("utf-8")
+            ):
+                resp = jsonify({
+                    "status": "error",
+                    "message": "API key admin yang valid wajib disertakan (header X-API-Key)",
+                    "error_code": "UNAUTHORIZED",
+                })
+                resp.headers["WWW-Authenticate"] = "ApiKey"
+                return resp, 401
+        elif _is_production() or not _env_flag("ALLOW_UNAUTHENTICATED_LOCAL_WRITES"):
+            # Fail closed: jangan pernah membuka write tanpa key di production,
+            # dan di lokal pun hanya bila operator mengizinkannya secara eksplisit.
+            return jsonify({
+                "status": "error",
+                "message": "Operasi tulis dinonaktifkan: ADMIN_API_KEY belum dikonfigurasi di server",
+                "error_code": "WRITES_DISABLED",
+            }), 503
+        return view(*args, **kwargs)
+    return wrapper
+
+
+# Rate limiter in-memory (sliding window 60 detik per IP).
+# Catatan: di serverless (Vercel) state ini per-instance, jadi ini rem
+# penyalahgunaan kasar, bukan kuota global yang presisi.
+_rate_buckets = {}
+_rate_lock = threading.Lock()
+
+
+def reset_rate_limits():
+    """Kosongkan bucket rate limit (dipakai test suite)."""
+    with _rate_lock:
+        _rate_buckets.clear()
+
+
+def _client_ip():
+    # X-Forwarded-For hanya dipercaya di belakang platform Vercel yang
+    # mengisinya; di tempat lain header itu bisa dipalsukan klien.
+    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"):
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return request.remote_addr or "unknown"
+
+
+@app.before_request
+def _rate_limit():
+    if request.method == "OPTIONS":
+        return None
+    is_write = request.method in ("POST", "PUT", "PATCH", "DELETE")
+    limit = app.config[
+        "RATE_LIMIT_WRITE_PER_MINUTE" if is_write else "RATE_LIMIT_READ_PER_MINUTE"
+    ]
+    if not limit or limit <= 0:
+        return None
+    now = time.monotonic()
+    key = (_client_ip(), "write" if is_write else "read")
+    with _rate_lock:
+        if len(_rate_buckets) > 10000:  # cegah pertumbuhan memori tanpa batas
+            for stale in [k for k, v in _rate_buckets.items()
+                          if not v or now - v[-1] >= 60]:
+                del _rate_buckets[stale]
+        bucket = _rate_buckets.setdefault(key, deque())
+        while bucket and now - bucket[0] >= 60:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, int(60 - (now - bucket[0])) + 1)
+            resp = jsonify({
+                "status": "error",
+                "message": "Terlalu banyak permintaan, coba lagi nanti",
+                "error_code": "RATE_LIMITED",
+            })
+            resp.headers["Retry-After"] = str(retry_after)
+            return resp, 429
+        bucket.append(now)
+    return None
+
+
+def _server_error(message):
+    """Respons 500 generik; detail exception hanya masuk log server."""
+    app.logger.exception(message)
+    return jsonify({
+        "status": "error",
+        "message": message,
+        "error_code": "INTERNAL_SERVER_ERROR",
+    }), 500
+
+
+def _integrity_error(status_code=400):
+    """Respons integritas generik tanpa membocorkan skema/constraint DB."""
+    app.logger.exception("Pelanggaran integritas database")
+    return jsonify({
+        "status": "error",
+        "message": "Data melanggar aturan integritas database",
+        "error_code": "INTEGRITY_ERROR",
+    }), status_code
+
+
+def _like_pattern(term):
+    """Escape wildcard LIKE agar pencarian pengguna diperlakukan literal."""
+    escaped = term.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 # Validasi Domain Data Gacha
 VALID_WEAPON_TYPES = {"Sword", "Claymore", "Polearm", "Bow", "Catalyst"}
@@ -46,6 +203,7 @@ ROLE_MAP = {r.lower(): r for r in VALID_ROLES}
 VALID_RARITIES = {4, 5}
 ALLOWED_SORT_FIELDS = {"id", "nama_karakter", "rarity", "base_hp", "base_atk", "base_def"}
 ALLOWED_SORT_ORDERS = {"asc", "desc"}
+MAX_STAT_VALUE = 10_000_000  # batas wajar base_hp/base_atk/base_def
 
 
 # ==============================================================================
@@ -78,6 +236,15 @@ def handle_method_not_allowed(e):
         "message": f"Metode HTTP {request.method} tidak diizinkan pada endpoint ini",
         "error_code": "METHOD_NOT_ALLOWED"
     }), 405
+
+
+@app.errorhandler(413)
+def handle_payload_too_large(e):
+    return jsonify({
+        "status": "error",
+        "message": "Request body terlalu besar",
+        "error_code": "PAYLOAD_TOO_LARGE"
+    }), 413
 
 
 @app.errorhandler(500)
@@ -141,9 +308,9 @@ def root():
                 "characters": {
                     "list": "GET /api/characters?element=Pyro&rarity=5",
                     "detail": "GET /api/characters/<int:id>",
-                    "create": "POST /api/characters",
-                    "update": "PUT /api/characters/<int:id>",
-                    "delete": "DELETE /api/characters/<int:id>"
+                    "create": "POST /api/characters (requires X-API-Key admin header)",
+                    "update": "PUT /api/characters/<int:id> (requires X-API-Key admin header)",
+                    "delete": "DELETE /api/characters/<int:id> (requires X-API-Key admin header)"
                 }
             }
         }
@@ -154,21 +321,18 @@ def root():
 @app.route("/health", methods=["GET"])
 def health():
     """
-    Pemeriksaan status uptime server dan konektivitas live database PostgreSQL.
+    Pemeriksaan kesehatan minimal: hanya status keseluruhan + status
+    database kasar. Sengaja TIDAK membocorkan environment, provider,
+    uptime, latensi, atau pesan error database mentah.
     """
     db_status = check_db_health()
-    uptime_seconds = round(time.time() - START_TIME, 2)
-    is_healthy = db_status.get("status") in ("connected", "connected (mock)")
-
+    is_healthy = str(db_status.get("status", "")).startswith("connected")
     payload = {
         "status": "healthy" if is_healthy else "degraded",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "uptime_seconds": uptime_seconds,
-        "environment": os.environ.get("FLASK_ENV", "production"),
-        "database": db_status
+        "database": {"status": "connected" if is_healthy else "disconnected"},
     }
-    status_code = 200 if is_healthy else 503
-    return jsonify(payload), status_code
+    return jsonify(payload), 200 if is_healthy else 503
 
 
 # ==============================================================================
@@ -192,11 +356,8 @@ def get_elements():
             "total": len(elements),
             "data": serialize_data(elements)
         }), 200
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal membaca data elemen: {str(e)}"
-        }), 500
+    except Exception:
+        return _server_error("Gagal membaca data elemen")
 
 
 @app.route("/api/weapons", methods=["GET"])
@@ -229,8 +390,8 @@ def get_weapons():
         params.append(weapon_type.strip())
 
     if search:
-        conditions.append("LOWER(nama_senjata::text) LIKE LOWER(%s)")
-        params.append(f"%{search.strip()}%")
+        conditions.append("LOWER(nama_senjata::text) LIKE LOWER(%s) ESCAPE '\\'")
+        params.append(_like_pattern(search))
 
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
@@ -252,11 +413,8 @@ def get_weapons():
             "total": len(weapons),
             "data": serialize_data(weapons)
         }), 200
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal membaca data senjata: {str(e)}"
-        }), 500
+    except Exception:
+        return _server_error("Gagal membaca data senjata")
 
 
 @app.route("/api/teams", methods=["GET"])
@@ -314,11 +472,8 @@ def get_teams():
             "total_slots": len(rows),
             "data": serialize_data(grouped_teams)
         }), 200
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal membaca data formasi tim: {str(e)}"
-        }), 500
+    except Exception:
+        return _server_error("Gagal membaca data formasi tim")
 
 
 # ==============================================================================
@@ -405,8 +560,8 @@ def get_characters():
         params.append(role.strip())
 
     if search:
-        conditions.append("LOWER(c.nama_karakter::text) LIKE LOWER(%s)")
-        params.append(f"%{search.strip()}%")
+        conditions.append("LOWER(c.nama_karakter::text) LIKE LOWER(%s) ESCAPE '\\'")
+        params.append(_like_pattern(search))
 
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
@@ -433,11 +588,8 @@ def get_characters():
             "total": len(characters),
             "data": serialize_data(characters)
         }), 200
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal membaca data karakter: {str(e)}"
-        }), 500
+    except Exception:
+        return _server_error("Gagal membaca data karakter")
 
 
 @app.route("/api/characters/<int:id>", methods=["GET"])
@@ -493,15 +645,13 @@ def get_character_detail(id):
             "message": "Detail karakter berhasil ditemukan",
             "data": serialize_data(character_data)
         }), 200
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal mengambil detail karakter: {str(e)}"
-        }), 500
+    except Exception:
+        return _server_error("Gagal mengambil detail karakter")
 
 
 @app.route("/api/characters", methods=["POST"])
 @app.route("/characters", methods=["POST"])
+@require_admin_key
 def create_character():
     """
     POST /api/characters
@@ -571,8 +721,8 @@ def create_character():
     # Validasi base_hp, base_atk, base_def
     for stat_field in ("base_hp", "base_atk", "base_def"):
         val = data.get(stat_field)
-        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
-            errors.append(f"Field '{stat_field}' wajib berupa integer positif (> 0)")
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0 or val > MAX_STAT_VALUE:
+            errors.append(f"Field '{stat_field}' wajib berupa integer positif (1-{MAX_STAT_VALUE})")
 
     # Validasi ascension_stat
     ascension_stat_raw = data.get("ascension_stat")
@@ -624,20 +774,15 @@ def create_character():
             "message": f"Karakter '{nama_karakter}' berhasil dibuat",
             "data": serialize_data(result_payload)
         }), 201
-    except psycopg2.IntegrityError as ie:
-        return jsonify({
-            "status": "error",
-            "message": f"Integritas database gagal: {str(ie)}"
-        }), 400
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal menambahkan karakter: {str(e)}"
-        }), 500
+    except psycopg2.IntegrityError:
+        return _integrity_error(400)
+    except Exception:
+        return _server_error("Gagal menambahkan karakter")
 
 
 @app.route("/api/characters/<int:id>", methods=["PUT"])
 @app.route("/characters/<int:id>", methods=["PUT"])
+@require_admin_key
 def update_character(id):
     """
     PUT /api/characters/<id>
@@ -701,8 +846,8 @@ def update_character(id):
                     updates[key] = norm_r
 
         elif key in ("base_hp", "base_atk", "base_def"):
-            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-                errors.append(f"{key} harus berupa integer positif")
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0 or value > MAX_STAT_VALUE:
+                errors.append(f"{key} harus berupa integer positif (1-{MAX_STAT_VALUE})")
             else:
                 updates[key] = value
 
@@ -773,20 +918,15 @@ def update_character(id):
             "message": f"Data karakter ID {id} berhasil diperbarui",
             "data": serialize_data(result_payload)
         }), 200
-    except psycopg2.IntegrityError as ie:
-        return jsonify({
-            "status": "error",
-            "message": f"Integritas database gagal: {str(ie)}"
-        }), 400
-    except Exception as e:
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal memperbarui karakter: {str(e)}"
-        }), 500
+    except psycopg2.IntegrityError:
+        return _integrity_error(400)
+    except Exception:
+        return _server_error("Gagal memperbarui karakter")
 
 
 @app.route("/api/characters/<int:id>", methods=["DELETE"])
 @app.route("/characters/<int:id>", methods=["DELETE"])
+@require_admin_key
 def delete_character(id):
     """
     DELETE /api/characters/<id>
@@ -818,39 +958,34 @@ def delete_character(id):
         }), 200
 
     except psycopg2.IntegrityError as ie:
-        err_msg = str(ie).lower()
-        if "foreign key" in err_msg or "violates foreign key" in err_msg or "fk_inv_char_master" in err_msg:
+        # Deteksi FK dari pgcode (23503) / pesan internal saja; detail
+        # constraint tidak pernah dikirim ke klien.
+        if getattr(ie, "pgcode", None) == "23503" or "foreign key" in str(ie).lower():
             return jsonify({
                 "status": "error",
                 "message": (
-                    f"Tidak dapat menghapus karakter ID {id} karena masih terdaftar "
-                    "dalam inventori karakter pemain (Foreign Key Constraint: player_inventory_characters)."
+                    f"Tidak dapat menghapus karakter ID {id} karena masih "
+                    "terdaftar dalam inventori karakter pemain."
                 ),
                 "error_code": "FOREIGN_KEY_VIOLATION"
             }), 409
-        return jsonify({
-            "status": "error",
-            "message": f"Pelanggaran integritas database: {str(ie)}",
-            "error_code": "INTEGRITY_ERROR"
-        }), 409
+        return _integrity_error(409)
 
     except Exception as e:
-        err_str = str(e)
-        if "foreign key" in err_str.lower():
+        if "foreign key" in str(e).lower():
             return jsonify({
                 "status": "error",
                 "message": (
-                    f"Tidak dapat menghapus karakter ID {id} karena masih terdaftar "
-                    "dalam inventori karakter pemain (Foreign Key Constraint: player_inventory_characters)."
+                    f"Tidak dapat menghapus karakter ID {id} karena masih "
+                    "terdaftar dalam inventori karakter pemain."
                 ),
                 "error_code": "FOREIGN_KEY_VIOLATION"
             }), 409
-        return jsonify({
-            "status": "error",
-            "message": f"Gagal menghapus karakter: {err_str}"
-        }), 500
-
+        return _server_error("Gagal menghapus karakter")
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+    # Debug MATI secara default; aktifkan hanya eksplisit untuk dev lokal.
+    debug = _env_flag("FLASK_DEBUG")
+    host = os.environ.get("HOST", "127.0.0.1")
+    app.run(host=host, port=port, debug=debug)

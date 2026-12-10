@@ -1,5 +1,5 @@
+import logging
 import os
-import time
 from contextlib import contextmanager
 from decimal import Decimal
 from datetime import date, datetime
@@ -94,30 +94,19 @@ def check_db_health():
     """
     Memeriksa status konektivitas database untuk endpoint /api/health.
     """
+    # Hanya status kasar yang dikembalikan; provider/latensi/pesan error
+    # mentah tidak dibocorkan ke endpoint health publik.
     if USE_MOCK_DB or not get_database_url():
-        return {
-            "status": "connected (mock)",
-            "provider": "In-Memory Test Store",
-            "latency_ms": 0.5
-        }
+        return {"status": "connected"}
 
-    start_time = time.time()
     try:
         with get_db_cursor(commit=False) as cur:
             cur.execute("SELECT 1 AS ping;")
             cur.fetchone()
-        latency = round((time.time() - start_time) * 1000, 2)
-        return {
-            "status": "connected",
-            "provider": "PostgreSQL / Supabase",
-            "latency_ms": latency
-        }
-    except Exception as e:
-        return {
-            "status": "disconnected",
-            "provider": "PostgreSQL / Supabase",
-            "error": str(e)
-        }
+        return {"status": "connected"}
+    except Exception:
+        logging.getLogger(__name__).exception("Pemeriksaan kesehatan database gagal")
+        return {"status": "disconnected"}
 
 
 # ==============================================================================

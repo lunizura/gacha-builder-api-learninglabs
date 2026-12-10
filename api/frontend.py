@@ -1400,6 +1400,53 @@ def get_frontend_html():
         .replace(/'/g, '&#039;');
     }
 
+    // Helper: hanya warna hex valid yang boleh masuk atribut style
+    function safeColor(value, fallback = '#94a3b8') {
+      return /^#[0-9a-fA-F]{6}$/.test(value || '') ? value : fallback;
+    }
+
+    // Admin API key untuk operasi tulis (POST/PUT/DELETE). GET tetap publik.
+    // Key diminta sekali lalu disimpan di sessionStorage tab ini saja
+    // (bukan localStorage permanen). Tanpa key, UI bersifat read-only.
+    const ADMIN_KEY_STORAGE = 'gacha_admin_api_key';
+    function getAdminKey() {
+      let key = sessionStorage.getItem(ADMIN_KEY_STORAGE);
+      if (!key) {
+        key = window.prompt(
+          'Operasi tulis membutuhkan ADMIN_API_KEY server.\\n' +
+          'Masukkan API key admin (disimpan hanya di tab ini), ' +
+          'atau kosongkan/batalkan untuk mode read-only:'
+        );
+        if (key && key.trim()) {
+          key = key.trim();
+          sessionStorage.setItem(ADMIN_KEY_STORAGE, key);
+        } else {
+          return null;
+        }
+      }
+      return key;
+    }
+    function adminHeaders() {
+      const key = getAdminKey();
+      return key ? { 'X-API-Key': key } : null;
+    }
+    function handleWriteAuthError(res, json) {
+      if (res.status === 401) {
+        sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+        showToast('API key admin salah/kedaluwarsa, coba lagi', 'error');
+        return true;
+      }
+      if (res.status === 503) {
+        showToast('Operasi tulis dinonaktifkan di server (ADMIN_API_KEY belum diatur)', 'error');
+        return true;
+      }
+      if (res.status === 429) {
+        showToast('Terlalu banyak permintaan, tunggu sebentar', 'error');
+        return true;
+      }
+      return false;
+    }
+
     // Helper: Toast Notifications
     function showToast(message, type = 'success') {
       const container = document.getElementById('toast-container');
@@ -1466,11 +1513,10 @@ def get_frontend_html():
         const data = await res.json();
         if (data.status === 'healthy') {
           pill.className = 'health-pill';
-          const lat = data.database?.latency_ms ? `${data.database.latency_ms}ms` : 'active';
-          text.textContent = `Online • ${data.database?.provider || 'PostgreSQL'} (${lat})`;
+          text.textContent = 'Online';
         } else {
           pill.className = 'health-pill degraded';
-          text.textContent = `Degraded • ${data.database?.error || 'Database Offline'}`;
+          text.textContent = 'Degraded';
         }
       } catch (err) {
         pill.className = 'health-pill degraded';
@@ -1504,7 +1550,7 @@ def get_frontend_html():
       elementsList.forEach(el => {
         const btn = document.createElement('button');
         btn.className = `element-btn ${currentSelectedElement === el.nama_elemen ? 'active' : ''}`;
-        const color = el.warna_hex || ELEMENT_COLORS[el.nama_elemen] || '#94a3b8';
+        const color = safeColor(el.warna_hex, ELEMENT_COLORS[el.nama_elemen] || '#94a3b8');
         btn.innerHTML = `<span class="element-dot" style="background-color: ${color};"></span> ${escapeHtml(el.nama_elemen)}`;
         btn.onclick = () => filterByElement(el.nama_elemen, btn);
         container.appendChild(btn);
@@ -1585,7 +1631,7 @@ def get_frontend_html():
         }
 
         grid.innerHTML = characters.map(char => {
-          const elColor = char.warna_hex || ELEMENT_COLORS[char.nama_elemen] || '#94a3b8';
+          const elColor = safeColor(char.warna_hex, ELEMENT_COLORS[char.nama_elemen] || '#94a3b8');
           const stars = '★'.repeat(char.rarity);
           return `
             <div class="char-card rarity-${char.rarity}">
@@ -1671,7 +1717,7 @@ def get_frontend_html():
         }
 
         const char = json.data;
-        const elColor = char.warna_hex || ELEMENT_COLORS[char.nama_elemen] || '#94a3b8';
+        const elColor = safeColor(char.warna_hex, ELEMENT_COLORS[char.nama_elemen] || '#94a3b8');
         title.innerHTML = `${escapeHtml(char.nama_karakter)} <span style="font-size:0.85rem; color:${elColor}">[${escapeHtml(char.nama_elemen)}]</span>`;
 
         let skillsHtml = '';
@@ -1769,6 +1815,11 @@ def get_frontend_html():
         ascension_stat: document.getElementById('char-ascension').value.trim()
       };
 
+      const auth = adminHeaders();
+      if (!auth) {
+        showToast('Mode read-only: API key admin diperlukan untuk menyimpan', 'error');
+        return;
+      }
       submitBtn.disabled = true;
       submitBtn.textContent = 'Memproses...';
 
@@ -1780,7 +1831,8 @@ def get_frontend_html():
           method,
           headers: {
             'Content-Type': 'application/json',
-            'Accept': 'application/json'
+            'Accept': 'application/json',
+            ...auth
           },
           body: JSON.stringify(payload)
         });
@@ -1790,7 +1842,7 @@ def get_frontend_html():
           showToast(json.message, 'success');
           closeModal('character-modal');
           fetchCharacters();
-        } else {
+        } else if (!handleWriteAuthError(res, json)) {
           const errMsg = json.errors ? json.errors.join(', ') : json.message;
           showToast(`Gagal: ${errMsg}`, 'error');
         }
@@ -1810,16 +1862,23 @@ def get_frontend_html():
         return;
       }
 
+      const auth = adminHeaders();
+      if (!auth) {
+        showToast('Mode read-only: API key admin diperlukan untuk menghapus', 'error');
+        return;
+      }
       try {
         const res = await fetch(`/api/characters/${id}`, {
           method: 'DELETE',
-          headers: { 'Accept': 'application/json' }
+          headers: { 'Accept': 'application/json', ...auth }
         });
         const json = await res.json();
 
         if (res.status === 200) {
           showToast(json.message, 'success');
           fetchCharacters();
+        } else if (handleWriteAuthError(res, json)) {
+          // pesan auth/rate-limit sudah ditampilkan
         } else if (res.status === 409) {
           // Foreign Key Violation
           alert(`[409 CONFLICT: FOREIGN KEY PROTECTION]\\n\\n${json.message}`);

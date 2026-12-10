@@ -16,8 +16,10 @@ import json
 if not os.environ.get("DATABASE_URL"):
     os.environ["USE_MOCK_DB"] = "true"
 
-from api.index import app
+from api.index import app, reset_rate_limits
 from api.db import mock_storage
+
+TEST_ADMIN_KEY = "test-admin-key-for-unit-tests"
 
 
 class GachaApiTestCase(unittest.TestCase):
@@ -27,7 +29,16 @@ class GachaApiTestCase(unittest.TestCase):
         """
         self.app = app
         self.app.config["TESTING"] = True
+        # Endpoint tulis wajib ADMIN_API_KEY; test client utama mengirimnya,
+        # sedangkan test auth membuat client polos tanpa header.
+        os.environ["ADMIN_API_KEY"] = TEST_ADMIN_KEY
+        os.environ.pop("ALLOW_UNAUTHENTICATED_LOCAL_WRITES", None)
+        os.environ.pop("VERCEL", None)
+        os.environ.pop("VERCEL_ENV", None)
+        reset_rate_limits()
         self.client = self.app.test_client()
+        self.client.environ_base["HTTP_X_API_KEY"] = TEST_ADMIN_KEY
+        self.auth_headers = {"X-API-Key": TEST_ADMIN_KEY}
         mock_storage.reset()
 
     # ==========================================================================
@@ -44,13 +55,14 @@ class GachaApiTestCase(unittest.TestCase):
         self.assertIn("endpoints", data["documentation"])
 
     def test_02_health_check_endpoint(self):
-        """Memastikan endpoint GET /api/health mengembalikan status database dan uptime."""
+        """Health minimal: status + database kasar, tanpa bocoran env/uptime."""
         response = self.client.get("/api/health")
         self.assertIn(response.status_code, [200, 503])
         data = response.get_json()
         self.assertIn("status", data)
-        self.assertIn("database", data)
-        self.assertIn("uptime_seconds", data)
+        self.assertEqual(set(data["database"].keys()), {"status"})
+        self.assertNotIn("uptime_seconds", data)
+        self.assertNotIn("environment", data)
 
     # ==========================================================================
     # 2. PENGUJIAN MASTER DATA (ELEMENTS, WEAPONS, TEAMS)
@@ -817,19 +829,19 @@ class GachaApiTestCase(unittest.TestCase):
             self.assertIn(key, endpoints["characters"])
 
     def test_45_health_check_fields(self):
-        """Memastikan health check memuat timestamp ISO, environment, dan uptime."""
+        """Health hanya memuat status, timestamp ISO, dan status database kasar."""
         from datetime import datetime
 
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
         self.assertEqual(data["status"], "healthy")
-        self.assertGreaterEqual(data["uptime_seconds"], 0)
-        self.assertIn("environment", data)
-        # Timestamp harus dapat di-parse sebagai ISO-8601
+        self.assertEqual(data["database"], {"status": "connected"})
+        for leaked in ("environment", "uptime_seconds", "provider", "latency_ms", "error"):
+            self.assertNotIn(leaked, data)
+            self.assertNotIn(leaked, data["database"])
         parsed = datetime.fromisoformat(data["timestamp"])
         self.assertIsNotNone(parsed.tzinfo)
-        self.assertEqual(data["database"]["status"], "connected (mock)")
 
     def test_46_elements_shape_and_ordering(self):
         """Memastikan elemen terurut berdasarkan id dan memuat warna serta reaksi."""
@@ -1121,6 +1133,156 @@ class GachaApiTestCase(unittest.TestCase):
             self.assertTrue(get_database_url().startswith("postgresql://"))
         with unittest.mock.patch.dict(os.environ, {"DATABASE_URL": "  "}):
             self.assertIsNone(get_database_url())
+
+
+    # ==========================================================================
+    # 8. KEAMANAN: AUTH WRITE, FAIL-CLOSED, RATE LIMIT, ERROR AMAN
+    # ==========================================================================
+
+    def _plain_client(self):
+        """Test client tanpa header API key bawaan."""
+        return self.app.test_client()
+
+    def test_63_write_endpoints_require_admin_key(self):
+        """POST/PUT/DELETE tanpa/salah key -> 401; GET tetap publik; key benar -> sukses."""
+        plain = self._plain_client()
+        payload = self._valid_payload()
+        for resp in (
+            plain.post("/api/characters", json=payload),
+            plain.put("/api/characters/1", json={"base_atk": 999}),
+            plain.delete("/api/characters/1"),
+            plain.post("/api/characters", json=payload,
+                       headers={"X-API-Key": "wrong-key"}),
+            plain.delete("/api/characters/1", headers={"X-API-Key": "wrong-key"}),
+        ):
+            self.assertEqual(resp.status_code, 401)
+            self.assertEqual(resp.get_json()["error_code"], "UNAUTHORIZED")
+        # Data tidak berubah oleh percobaan tanpa auth di atas
+        self.assertEqual(plain.get("/api/characters").status_code, 200)
+        self.assertEqual(plain.get("/api/characters").get_json()["total"], 7)
+        # Key benar (header X-API-Key maupun Bearer) diterima
+        created = plain.post("/api/characters", json=payload, headers=self.auth_headers)
+        self.assertEqual(created.status_code, 201)
+        created_id = created.get_json()["data"]["id"]
+        updated = plain.put(
+            f"/api/characters/{created_id}", json={"base_atk": 321},
+            headers={"Authorization": f"Bearer {TEST_ADMIN_KEY}"},
+        )
+        self.assertEqual(updated.status_code, 200)
+        deleted = plain.delete(f"/api/characters/{created_id}", headers=self.auth_headers)
+        self.assertEqual(deleted.status_code, 200)
+
+    def test_64_fail_closed_without_key_and_local_dev_opt_in(self):
+        """Tanpa ADMIN_API_KEY: production 503; lokal hanya bila opt-in eksplisit."""
+        import unittest.mock
+
+        plain = self._plain_client()
+        payload = self._valid_payload()
+        # Production (Vercel) tanpa key -> fail closed, flag lokal diabaikan
+        with unittest.mock.patch.dict(os.environ, {
+            "VERCEL": "1", "ALLOW_UNAUTHENTICATED_LOCAL_WRITES": "true",
+        }):
+            os.environ.pop("ADMIN_API_KEY", None)
+            resp = plain.post("/api/characters", json=payload)
+            self.assertEqual(resp.status_code, 503)
+            self.assertEqual(resp.get_json()["error_code"], "WRITES_DISABLED")
+        # Lokal tanpa key dan tanpa opt-in -> tetap tertutup
+        with unittest.mock.patch.dict(os.environ, {"FLASK_ENV": "development"}):
+            os.environ.pop("ADMIN_API_KEY", None)
+            os.environ.pop("ALLOW_UNAUTHENTICATED_LOCAL_WRITES", None)
+            self.assertEqual(plain.post("/api/characters", json=payload).status_code, 503)
+        # Lokal dengan opt-in eksplisit -> write diizinkan (dev saja)
+        with unittest.mock.patch.dict(os.environ, {
+            "FLASK_ENV": "development",
+            "ALLOW_UNAUTHENTICATED_LOCAL_WRITES": "true",
+        }):
+            os.environ.pop("ADMIN_API_KEY", None)
+            self.assertEqual(plain.post("/api/characters", json=payload).status_code, 201)
+
+    def test_65_rate_limit_read_and_write(self):
+        """Melewati batas per IP -> 429 + Retry-After + error_code RATE_LIMITED."""
+        old_read = self.app.config["RATE_LIMIT_READ_PER_MINUTE"]
+        old_write = self.app.config["RATE_LIMIT_WRITE_PER_MINUTE"]
+        self.addCleanup(lambda: self.app.config.update(
+            RATE_LIMIT_READ_PER_MINUTE=old_read,
+            RATE_LIMIT_WRITE_PER_MINUTE=old_write))
+        self.addCleanup(reset_rate_limits)
+
+        self.app.config["RATE_LIMIT_READ_PER_MINUTE"] = 3
+        reset_rate_limits()
+        for _ in range(3):
+            self.assertEqual(self.client.get("/api/elements").status_code, 200)
+        limited = self.client.get("/api/elements")
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(limited.get_json()["error_code"], "RATE_LIMITED")
+        self.assertIn("Retry-After", limited.headers)
+
+        self.app.config["RATE_LIMIT_WRITE_PER_MINUTE"] = 2
+        reset_rate_limits()
+        for _ in range(2):
+            resp = self.client.post("/api/characters", json=self._valid_payload())
+            self.assertEqual(resp.status_code, 201)
+        limited_write = self.client.post("/api/characters", json=self._valid_payload())
+        self.assertEqual(limited_write.status_code, 429)
+
+    def test_66_database_errors_are_generic(self):
+        """Error DB internal tidak bocor ke klien (tanpa host/constraint mentah)."""
+        import unittest.mock
+
+        secret = "psycopg2 host=db.internal.example password=hunter2 constraint fk_secret"
+        with unittest.mock.patch(
+            "api.index.get_db_cursor", side_effect=RuntimeError(secret)
+        ):
+            resp = self.client.get("/api/characters")
+        self.assertEqual(resp.status_code, 500)
+        body = resp.get_data(as_text=True)
+        self.assertNotIn("db.internal.example", body)
+        self.assertNotIn("hunter2", body)
+        self.assertNotIn("fk_secret", body)
+        self.assertEqual(resp.get_json()["error_code"], "INTERNAL_SERVER_ERROR")
+
+    def test_67_health_degraded_does_not_leak_db_error(self):
+        """Health saat DB putus: 503 generik tanpa pesan error/provider/env."""
+        import unittest.mock
+
+        with unittest.mock.patch(
+            "api.index.check_db_health",
+            return_value={"status": "disconnected",
+                          "provider": "SecretProvider",
+                          "error": "connection to db.internal.example failed"},
+        ):
+            resp = self.client.get("/api/health")
+        self.assertEqual(resp.status_code, 503)
+        body = resp.get_data(as_text=True)
+        self.assertNotIn("SecretProvider", body)
+        self.assertNotIn("db.internal.example", body)
+        self.assertEqual(resp.get_json()["database"], {"status": "disconnected"})
+
+    def test_68_oversized_body_rejected(self):
+        """Body > 64 KB ditolak 413 sebelum diproses."""
+        resp = self.client.post(
+            "/api/characters",
+            json=self._valid_payload(nama_karakter="x" * 70000),
+        )
+        self.assertEqual(resp.status_code, 413)
+        self.assertEqual(resp.get_json()["error_code"], "PAYLOAD_TOO_LARGE")
+
+    def test_69_frontend_prompts_and_stores_admin_key(self):
+        """UI demo meminta API key untuk write dan menyimpannya per tab."""
+        html = self.client.get("/ui").get_data(as_text=True)
+        self.assertIn("X-API-Key", html)
+        self.assertIn("sessionStorage", html)
+        self.assertIn("ADMIN_API_KEY", html)
+        self.assertIn("safeColor", html)
+
+    def test_70_stat_values_capped(self):
+        """Statistik raksasa ditolak validasi, bukan meledak di database."""
+        resp = self.client.post(
+            "/api/characters", json=self._valid_payload(base_hp=999999999)
+        )
+        self.assertEqual(resp.status_code, 400)
+        resp_put = self.client.put("/api/characters/1", json={"base_atk": 999999999})
+        self.assertEqual(resp_put.status_code, 400)
 
 
 if __name__ == "__main__":

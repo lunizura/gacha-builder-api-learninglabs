@@ -5,14 +5,14 @@
 [![Python Version](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python)](https://python.org)
 [![Flask Framework](https://img.shields.io/badge/Framework-Flask%203.1-green?logo=flask)](https://flask.palletsprojects.com/)
 [![Database](https://img.shields.io/badge/Database-PostgreSQL%20(Supabase)-336791?logo=postgresql)](https://supabase.com)
-[![Tests](https://img.shields.io/badge/Automated%20Tests-62%20Passed-brightgreen)](test_api.py)
+[![Tests](https://img.shields.io/badge/Automated%20Tests-70%20Passed-brightgreen)](test_api.py)
 [![Frontend UI](https://img.shields.io/badge/Frontend%20UI-Live%20Dashboard-orange)](https://gacha-builder-api-learninglabs.vercel.app/ui)
 
 Proyek ini merupakan implementasi **Tugas Akhir Learning Labs: Backend Development** yang mengusung arsitektur RESTful API skala produksi untuk platform manajemen karakter gacha, inventori pemain, dan pembentukan tim genshin (*team builder / Spiral Abyss*).
 
 API ini dibangun menggunakan **Python Flask**, driver native **psycopg2** dengan `RealDictCursor`, serta di-deploy secara serverless pada **Vercel** dengan basis data **PostgreSQL di Supabase**.
 
-> **English Overview:** A production-structured Flask + PostgreSQL (Supabase) REST API for managing gacha characters, weapons, player inventories, and multi-slot Spiral Abyss team compositions, deployed serverlessly on Vercel with an interactive SPA dashboard (`/ui`) and an offline-capable 62-scenario `unittest` suite (`USE_MOCK_DB=true`).
+> **English Overview:** A production-structured Flask + PostgreSQL (Supabase) REST API for managing gacha characters, weapons, player inventories, and multi-slot Spiral Abyss team compositions, deployed serverlessly on Vercel with an interactive SPA dashboard (`/ui`) and an offline-capable 70-scenario `unittest` suite (`USE_MOCK_DB=true`).
 
 ---
 
@@ -236,7 +236,7 @@ gacha-builder-api-learninglabs/
 ├── app.py                    # Runner lokal Flask (python app.py)
 ├── postman_collection.json   # Koleksi Postman v2.1 siap pakai (1-Click Import)
 ├── requirements.txt          # Dependensi Python (flask, psycopg2-binary, python-dotenv)
-├── test_api.py               # Test suite otomatis (62 skenario pengujian komprehensif)
+├── test_api.py               # Test suite otomatis (70 skenario pengujian komprehensif)
 ├── vercel.json               # Konfigurasi routing serverless Vercel
 └── README.md                 # Dokumentasi teknis proyek
 ```
@@ -299,6 +299,15 @@ FLASK_ENV=development
 ```
 *(Catatan: Jika `DATABASE_URL` dikosongkan, API secara otomatis beralih ke in-memory mock engine untuk pengujian offline).*
 
+Tambahkan juga kunci admin untuk endpoint tulis ke `.env` yang sama (buat nilai acak panjang, misalnya hasil `python -c "import secrets; print(secrets.token_urlsafe(32))"`; jangan commit nilai aslinya):
+
+```env
+ADMIN_API_KEY=<nilai-acak-panjang-rahasia>
+FLASK_DEBUG=false
+```
+
+Tanpa `ADMIN_API_KEY`, `POST`/`PUT`/`DELETE` **dinonaktifkan** (fail closed, `503`), sedangkan semua `GET` dan UI demo tetap bisa dibuka read-only. Khusus dev lokal tanpa key, Anda dapat mengizinkan write secara eksplisit dengan `ALLOW_UNAUTHENTICATED_LOCAL_WRITES=true` — flag ini **diabaikan di production/Vercel** dan jangan pernah dipakai pada deployment publik. Lihat bagian [Keamanan](#-keamanan-autentikasi-endpoint-tulis) di bawah.
+
 ### 4. Menjalankan Server Lokal
 ```bash
 python app.py
@@ -322,7 +331,9 @@ Akses server pada browser atau Postman: `http://127.0.0.1:5000`
 5. Buka tab **Environment Variables** dan tambahkan:
    - **Key**: `DATABASE_URL`
    - **Value**: Connection string PostgreSQL Supabase Anda (pastikan menyertakan `?sslmode=require`).
-6. Klik tombol **Deploy**. Vercel akan otomatis mendeteksi `api/index.py` dan mengeksekusi serverless WSGI.
+   - **Key**: `ADMIN_API_KEY` (**wajib** agar endpoint tulis aktif)
+   - **Value**: Nilai acak panjang rahasia (misalnya hasil `python -c "import secrets; print(secrets.token_urlsafe(32))"`). Simpan nilai ini di password manager; nilai yang sama dipakai sebagai header `X-API-Key` dan dimasukkan ke UI demo saat menyimpan/menghapus karakter.
+6. Klik tombol **Deploy**. Vercel akan otomatis mendeteksi `api/index.py` dan mengeksekusi serverless WSGI. Jika `ADMIN_API_KEY` ditambahkan/diubah setelah deployment berjalan, lakukan **Redeploy** agar environment variable baru terbaca. Tanpa `ADMIN_API_KEY` di Vercel, deployment tetap online read-only: semua `GET` bekerja, tetapi `POST`/`PUT`/`DELETE` mengembalikan `503 WRITES_DISABLED`.
 
 ### Metode 2: Menggunakan Vercel CLI
 ```bash
@@ -330,8 +341,33 @@ npm install -g vercel
 vercel login
 vercel
 vercel env add DATABASE_URL
+vercel env add ADMIN_API_KEY
 vercel --prod
 ```
+
+---
+
+## 🔐 Keamanan: Autentikasi Endpoint Tulis
+
+Endpoint baca (`GET /`, `/api/health`, `/api/elements`, `/api/weapons`, `/api/teams`, `/api/characters`, `/api/characters/<id>`) bersifat publik. Endpoint yang mengubah data — `POST /api/characters`, `PUT /api/characters/<id>`, dan `DELETE /api/characters/<id>` — wajib menyertakan kunci admin dari environment variable `ADMIN_API_KEY` (perbandingan constant-time):
+
+```http
+POST /api/characters HTTP/1.1
+Content-Type: application/json
+X-API-Key: <ADMIN_API_KEY>
+```
+
+`Authorization: Bearer <ADMIN_API_KEY>` juga diterima. Tanpa key yang valid responsnya `401 UNAUTHORIZED`; bila `ADMIN_API_KEY` belum diatur di server, write dinonaktifkan dengan `503 WRITES_DISABLED` (fail closed — termasuk di Vercel, yang terdeteksi sebagai production). Satu-satunya pengecualian adalah dev lokal yang secara eksplisit mengatur `ALLOW_UNAUTHENTICATED_LOCAL_WRITES=true`; flag itu tidak berpengaruh di production.
+
+UI demo (`/ui`) tetap dapat dibuka siapa pun untuk membaca data. Saat tombol tambah/edit/hapus dipakai, UI meminta `ADMIN_API_KEY` sekali lalu menyimpannya di `sessionStorage` tab tersebut (terhapus saat tab ditutup); tanpa key UI berjalan read-only dan key yang salah otomatis dibuang.
+
+Perlindungan tambahan yang aktif secara default:
+
+- **Rate limit** per IP (in-memory, sliding window 60 detik): baca 300/menit, tulis 30/menit, dapat diatur lewat `RATE_LIMIT_READ_PER_MINUTE` / `RATE_LIMIT_WRITE_PER_MINUTE`. Melewati batas menghasilkan `429 RATE_LIMITED` + header `Retry-After`. Di serverless state ini per-instance, jadi ini rem penyalahgunaan kasar, bukan kuota global presisi.
+- **Batas body** 64 KB (`413 PAYLOAD_TOO_LARGE`) dan batas nilai statistik karakter.
+- **Error generik**: pesan error database internal tidak pernah dikirim ke klien (detail hanya masuk log server); respons error memakai bentuk `{status, message, error_code}`.
+- **Health minimal**: `GET /api/health` hanya mengembalikan `status`, `timestamp`, dan `database.status` (`connected`/`disconnected`) — tanpa environment, provider, uptime, atau pesan error mentah.
+- **Debug mati secara default**: `FLASK_DEBUG` harus diatur eksplisit `true` untuk dev lokal, dan server lokal bind ke `127.0.0.1` kecuali `HOST` diatur lain.
 
 ---
 
@@ -348,9 +384,9 @@ vercel --prod
 | `GET` | `/api/teams` | `200 OK` | Komposisi tim party (`v_party_team_details`) |
 | `GET` | `/api/characters` | `200 OK` | Daftar karakter (filter & sorting) |
 | `GET` | `/api/characters/<id>` | `200 OK` | Detail karakter + daftar skills/talents |
-| `POST` | `/api/characters` | `201 Created` | Tambah karakter baru dengan validasi |
-| `PUT` | `/api/characters/<id>` | `200 OK` | Perbarui statistik/atribut karakter |
-| `DELETE` | `/api/characters/<id>` | `200 OK` | Hapus karakter (proteksi FK conflict 409) |
+| `POST` | `/api/characters` | `201 Created` | Tambah karakter baru dengan validasi (🔒 header `X-API-Key`) |
+| `PUT` | `/api/characters/<id>` | `200 OK` | Perbarui statistik/atribut karakter (🔒 header `X-API-Key`) |
+| `DELETE` | `/api/characters/<id>` | `200 OK` | Hapus karakter (🔒 header `X-API-Key`, proteksi FK conflict 409) |
 
 ---
 
@@ -666,7 +702,7 @@ Mengambil ringkasan informasi API, nama pengembang, status mesin database aktif,
   ```
 
 #### 8. GET `/api/health` (Health & Uptime Monitoring)
-Memeriksa kesehatan server backend, durasi uptime server dalam detik, waktu server UTC, dan verifikasi konektivitas langsung ke kluster PostgreSQL Supabase.
+Memeriksa kesehatan server backend dan konektivitas database secara minimal (tanpa membocorkan environment, provider, uptime, atau pesan error database).
 
 - **Contoh Request**:
   ```http
@@ -679,13 +715,9 @@ Memeriksa kesehatan server backend, durasi uptime server dalam detik, waktu serv
   ```json
   {
     "status": "healthy",
-    "environment": "production",
-    "uptime_seconds": 384,
-    "server_time_utc": "2026-10-24T02:51:30Z",
+    "timestamp": "2026-10-24T02:51:30+00:00",
     "database": {
-      "status": "connected",
-      "mode": "live_postgres",
-      "engine": "PostgreSQL (Supabase)"
+      "status": "connected"
     }
   }
   ```
@@ -797,7 +829,7 @@ Mengambil katalog data senjata dengan dukungan query parameter untuk menyaring b
 
 ## 🧪 Pengujian Otomatis (Automated Testing)
 
-Proyek ini dilengkapi test suite komprehensif pada file `test_api.py` yang mencakup **62 skenario pengujian** menggunakan modul bawaan `unittest` dan Flask Test Client:
+Proyek ini dilengkapi test suite komprehensif pada file `test_api.py` yang mencakup **70 skenario pengujian** menggunakan modul bawaan `unittest` dan Flask Test Client:
 
 ```bash
 python test_api.py
@@ -871,9 +903,17 @@ test_59_put_invalid_body_shapes (__main__.GachaApiTestCase) ... ok
 test_60_delete_returns_deleted_id_and_second_delete_404 (__main__.GachaApiTestCase) ... ok
 test_61_method_not_allowed_and_non_integer_id (__main__.GachaApiTestCase) ... ok
 test_62_vercel_path_middleware_and_serialize_helpers (__main__.GachaApiTestCase) ... ok
+test_63_write_endpoints_require_admin_key (__main__.GachaApiTestCase) ... ok
+test_64_fail_closed_without_key_and_local_dev_opt_in (__main__.GachaApiTestCase) ... ok
+test_65_rate_limit_read_and_write (__main__.GachaApiTestCase) ... ok
+test_66_database_errors_are_generic (__main__.GachaApiTestCase) ... ok
+test_67_health_degraded_does_not_leak_db_error (__main__.GachaApiTestCase) ... ok
+test_68_oversized_body_rejected (__main__.GachaApiTestCase) ... ok
+test_69_frontend_prompts_and_stores_admin_key (__main__.GachaApiTestCase) ... ok
+test_70_stat_values_capped (__main__.GachaApiTestCase) ... ok
 
 ----------------------------------------------------------------------
-Ran 62 tests in 0.244s
+Ran 70 tests in 0.244s
 
 OK
 ```
@@ -924,7 +964,7 @@ Fitur-fitur berikut merupakan inisiatif pengembangan tingkat lanjut yang melampa
 | No | Fitur Nilai Tambah (Extra) | Deskripsi & Implementasi Teknis | Manfaat / Nilai Tambah |
 | :---: | :--- | :--- | :--- |
 | **1** | **Skema 14 Tabel Lengkap** | Mengembangkan arsitektur 14 tabel (bukan hanya 5): mencakup talenta, katalog senjata, set artefak, inventori pemain, banner gacha, pity history, dan rekor Spiral Abyss. | Pemodelan domain yang komprehensif dan mendekati sistem game produksi nyata. |
-| **2** | **62 Skenario Automated Testing** | Menyediakan automated unit & integration test suite pada `test_api.py` yang mencakup edge-cases, validasi tipe data, proteksi SQL Injection, sanitasi payload, filtering multi-atribut & PostgreSQL enum type casting, nama karakter dengan kutip/apostrof, serta content negotiation Web UI. | Menjamin kualitas kode tanpa bug (*regression-free*) yang dapat diuji kapan saja dengan `python test_api.py`. |
+| **2** | **70 Skenario Automated Testing** | Menyediakan automated unit & integration test suite pada `test_api.py` yang mencakup edge-cases, validasi tipe data, proteksi SQL Injection, sanitasi payload, filtering multi-atribut & PostgreSQL enum type casting, nama karakter dengan kutip/apostrof, serta content negotiation Web UI. | Menjamin kualitas kode tanpa bug (*regression-free*) yang dapat diuji kapan saja dengan `python test_api.py`. |
 | **3** | **In-Memory Mock Database Fallback** | Modul `api/db.py` dilengkapi sistem in-memory mock otomatis yang aktif jika koneksi jaringan ke database cloud mengalami kendala/timeout. | Sistem tetap *resilient* dan pengujian otomatis dapat berjalan kilat tanpa ketergantungan internet. |
 | **4** | **Endpoint Monitoring `/api/health`** | Endpoint pemantauan uptime server dalam detik, environment aktif, dan verifikasi latensi koneksi langsung ke PostgreSQL Supabase. | Standar pemantauan sistem (*observability & health check*) level industri. |
 | **5** | **Database View Multi-Table JOIN (`/api/teams`)** | Memanfaatkan PostgreSQL View `v_party_team_details` yang menggabungkan 6 tabel relasional (tim, slot anggota, karakter, elemen, inventori, senjata). | Efisiensi query tingkat lanjut tanpa pemrosesan berulang di level aplikasi. |
